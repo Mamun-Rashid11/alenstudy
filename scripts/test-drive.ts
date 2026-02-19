@@ -1,4 +1,4 @@
-import { listFiles } from '../../src/lib/google-drive.ts';
+import { listFiles } from '../src/lib/google-drive';
 import fs from 'fs';
 import path from 'path';
 
