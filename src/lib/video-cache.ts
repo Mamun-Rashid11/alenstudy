@@ -4,14 +4,20 @@ import { getDriveFileStream } from './google-drive';
 import { Readable } from 'stream';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.video_cache');
+let CACHE_ENABLED = false;
 
-// Ensure cache directory exists
-if (!fs.existsSync(CACHE_DIR)) {
-    try {
+// Initialize cache with error handling
+try {
+    if (!fs.existsSync(CACHE_DIR)) {
         fs.mkdirSync(CACHE_DIR, { recursive: true });
-    } catch (e) {
-        console.error('Failed to create cache directory:', e);
     }
+    // Test write permission
+    const testFile = path.join(CACHE_DIR, '.perm_test');
+    fs.writeFileSync(testFile, 'test');
+    fs.unlinkSync(testFile);
+    CACHE_ENABLED = true;
+} catch (e) {
+    console.warn('Video Caching Disabled (Read-only filesystem or permission error):', e);
 }
 
 export const getCachePath = (fileId: string): string => {
@@ -19,37 +25,46 @@ export const getCachePath = (fileId: string): string => {
 };
 
 export const isCached = (fileId: string): boolean => {
-    const filePath = getCachePath(fileId);
-    // Check if file exists and has non-zero size (basic check)
-    // Ideally we track completion status, but for now existence is our flag
-    return fs.existsSync(filePath) && fs.statSync(filePath).size > 0;
+    if (!CACHE_ENABLED) return false;
+    try {
+        const filePath = getCachePath(fileId);
+        return fs.existsSync(filePath) && fs.statSync(filePath).size > 0;
+    } catch (e) {
+        return false;
+    }
 };
 
-// Returns a readable stream from cache if it exists
 export const getCachedStream = (fileId: string, range?: { start: number, end: number }): Readable | null => {
-    const filePath = getCachePath(fileId);
-    if (!isCached(fileId)) return null;
-
-    if (range) {
-        return fs.createReadStream(filePath, { start: range.start, end: range.end });
+    if (!CACHE_ENABLED || !isCached(fileId)) return null;
+    try {
+        const filePath = getCachePath(fileId);
+        if (range) {
+            return fs.createReadStream(filePath, { start: range.start, end: range.end });
+        }
+        return fs.createReadStream(filePath);
+    } catch (e) {
+        console.error('Failed to read from cache:', e);
+        return null;
     }
-    return fs.createReadStream(filePath);
 };
 
 export const getCacheStats = (fileId: string) => {
-    const filePath = getCachePath(fileId);
-    if (!fs.existsSync(filePath)) return null;
-    return fs.statSync(filePath);
+    if (!CACHE_ENABLED) return null;
+    try {
+        const filePath = getCachePath(fileId);
+        if (!fs.existsSync(filePath)) return null;
+        return fs.statSync(filePath);
+    } catch (e) {
+        return null;
+    }
 }
 
-// Downloads file from drive to cache in background
-// Returns a promise that resolves when download starts (not finishes)
 export const formatCacheKey = (fileId: string) => fileId;
 
 const activeDownloads = new Set<string>();
 
 export const triggerCacheDownload = async (fileId: string) => {
-    if (isCached(fileId) || activeDownloads.has(fileId)) return;
+    if (!CACHE_ENABLED || isCached(fileId) || activeDownloads.has(fileId)) return;
 
     console.log(`Starting background cache download for ${fileId}`);
     activeDownloads.add(fileId);
@@ -63,9 +78,14 @@ export const triggerCacheDownload = async (fileId: string) => {
         stream.pipe(writeStream);
 
         writeStream.on('finish', () => {
-            fs.renameSync(tempPath, filePath);
-            activeDownloads.delete(fileId);
-            console.log(`Cache download complete for ${fileId}`);
+            try {
+                fs.renameSync(tempPath, filePath);
+                activeDownloads.delete(fileId);
+                console.log(`Cache download complete for ${fileId}`);
+            } catch (renameError) {
+                console.error(`Failed to rename cache file for ${fileId}`, renameError);
+                activeDownloads.delete(fileId);
+            }
         });
 
         writeStream.on('error', (err) => {
